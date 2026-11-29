@@ -10,6 +10,7 @@ One HTML file, no libraries, ES5 JavaScript. The MAG loads it as its portal.
 - Finds your server automatically: local, then remote, then relay
 - Continue Watching, Movies and TV libraries
 - Direct play through the MAG's hardware video player
+- Optional 720p converted playback (Plex transcode) for files the box can't play directly
 - Resume, progress and watched status sync back to Plex
 
 ## Setup on the MAG
@@ -28,6 +29,8 @@ Playing: OK to pause, left/right to skip 10 s back or 30 s ahead, rewind/fast-fo
 
 ## Notes
 
-- Direct play only. Files with TrueHD or DTS audio may not play.
+- If a file won't play directly (for example TrueHD or DTS audio), pick the "converted 720p" option.
+- Video goes black after about 5 seconds while audio keeps playing? The HDMI path has no HDCP (capture card, splitter, some switches). Connect the box straight to a TV.
+- Press 0 on the main menu for a debug screen (firmware, page size, API support).
 - The sign-in token is saved on the box only. Nothing private is stored in this repo.
 - Opening the page in a desktop browser works for testing the menus (Enter, Backspace, arrow keys).

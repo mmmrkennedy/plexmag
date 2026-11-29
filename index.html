@@ -21,8 +21,6 @@ body.playing #ui, body.playing #msg { display: none !important; }
 #osd { display: none; position: absolute; left: 60px; right: 60px; bottom: 40px; background: rgba(0,0,0,0.75); padding: 16px 20px; border-radius: 6px; font-size: 22px; color: #eee; }
 #bar { height: 6px; background: #444; margin-top: 10px; }
 #fill { height: 6px; background: #e5a00d; width: 0; }
-#log { display: none; position: absolute; left: 20px; top: 20px; font-size: 16px; line-height: 20px; color: #0f0; background: rgba(0,0,0,0.6); padding: 6px 10px; }
-body.playing #log { display: block; }
 #vid { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: -1; background: #000; }
 </style>
 </head>
@@ -33,13 +31,12 @@ body.playing #log { display: block; }
   <div id="info"></div>
 </div>
 <div id="msg"></div>
-<div id="log"></div>
 <div id="osd"><div id="osdt"></div><div id="bar"><div id="fill"></div></div></div>
 
 <script>
 /* PlexMAG: lightweight Plex client portal for Infomir MAG set-top boxes. ES5 only. */
 (function () {
-  var VERSION = 'v8-debug';
+  var VERSION = '1.1';
   var ROWS = 12;
   var PRODUCT = 'PlexMAG';
   var noop = function () {};
@@ -75,9 +72,18 @@ body.playing #log { display: block; }
   stb(function () { STB.SetTopWin(0); });
   stb(function () { STB.SetPIG(1, -1, -1, -1); });
 
+  /* Keep the video's shape: letterbox (black bars) instead of stretching.
+     0x10 = high bits 1 (letterbox), low bits 0 (detect aspect ratio). */
+  function letterbox() {
+    stb(function () { STB.SetAspect(0x10); });
+    stb(function () { var l = window.stbPlayerManager && stbPlayerManager.list, pl = l && (l[0] || l); if (pl) pl.aspectConversion = 1; });
+  }
+  letterbox();
+
   /* MAG draws video on a layer under the page. Keeping the page on top with a
      transparent background shows the video through it (tested on MAG522w3).
-     Putting the video layer on top (SetTopWin(1)) shows black on this firmware. */
+     Note: video goes black after ~5 s (audio keeps playing) if HDMI goes through a
+     capture card or anything without HDCP. That is the box, not this app. */
   function layers(st) {  /* st: menu | video | osd */
     document.body.className = document.documentElement.className = st === 'menu' ? '' : 'playing';
     stb(function () { STB.SetTopWin(0); });
@@ -290,29 +296,6 @@ body.playing #log { display: block; }
     push({ title: it.label, sel: 0, items: items });
   }
 
-  /* ---------- Debug log (top-left during playback) ---------- */
-  var logLines = [], logStart = 0;
-  function log(t) {
-    var sec = ((new Date().getTime() - logStart) / 1000).toFixed(1);
-    logLines.push(sec + 's  ' + t);
-    if (logLines.length > 12) logLines.shift();
-    $('log').innerHTML = esc(logLines.join('\n')).replace(/\n/g, '<br>');
-  }
-
-  /* Force the MAG video window on (legacy + new player API) and log what the box reports */
-  function player0() {
-    return stb(function () { var l = window.stbPlayerManager && stbPlayerManager.list; return l && (l[0] || l); });
-  }
-  function forceVideo(tag) {
-    stb(function () { STB.SetVideoControl(1); });
-    stb(function () { STB.SetVideoState(1); });
-    stb(function () { STB.SetPIG(1, -1, -1, -1); });
-    var pl = player0();
-    if (pl) stb(function () { pl.fullscreen = true; });
-    log('force ' + tag + ': pig=' + stb(function () { return STB.GetPIG(); }) +
-        (pl ? ' fs=' + pl.fullscreen + ' vwm=' + pl.videoWindowMode : ' no player0'));
-  }
-
   /* ---------- Playback ---------- */
   var P = { on: false };
   var tlTimer = null, osdTimer = null;
@@ -321,7 +304,6 @@ body.playing #log { display: block; }
     var m = it.m;
     var part = m.Media && m.Media[0] && m.Media[0].Part && m.Media[0].Part[0];
     if (!part) return msg('No playable file found for this item.', render);
-    logLines = []; logStart = new Date().getTime(); log('play ' + part.key);
     P = { on: true, rk: m.ratingKey, title: it.label, dur: (m.duration || 0) / 1000, resume: resume, paused: false };
     mode = 'play';
     $('msg').style.display = 'none';
@@ -341,17 +323,12 @@ body.playing #log { display: block; }
     } else {
       url = cfg.server + part.key + '?' + qs({ 'X-Plex-Token': cfg.stok });
     }
-    log((convert ? 'convert ' : 'direct ') + url.split('?')[0]);
     STB.Play('ffmpeg ' + url);
+    letterbox();
     layers('video');
     osd(true);
     clearInterval(tlTimer);
     tlTimer = setInterval(function () { timeline(P.paused ? 'paused' : 'playing'); }, 10000);
-    var ticks = 0, chk = setInterval(function () {
-      if (!P.on || ++ticks > 10) return clearInterval(chk);
-      var pl = player0();
-      log('tick pos=' + (stb(function () { return STB.GetPosTime(); }) || 0) + ' pig=' + stb(function () { return STB.GetPIG(); }) + (pl ? ' fs=' + pl.fullscreen : ''));
-    }, 2000);
   }
   function stop(finished) {
     if (!P.on) return;
@@ -361,8 +338,6 @@ body.playing #log { display: block; }
     P.on = false;
     clearInterval(tlTimer);
     stb(function () { STB.Stop(); });
-    stb(function () { STB.SetVideoState(0); });
-    stb(function () { STB.SetVideoControl(0); });
     layers('menu');
     $('osd').style.display = 'none';
     document.body.className = document.documentElement.className = '';
@@ -395,7 +370,6 @@ body.playing #log { display: block; }
     var t = (stb(function () { return STB.GetPosTime(); }) || 0) + d;
     t = Math.max(0, len ? Math.min(t, len - 5) : t);
     stb(function () { STB.SetPosTime(Math.floor(t)); });
-    forceVideo('seek');
     osd(true);
   }
   function togglePause() {
@@ -409,9 +383,8 @@ body.playing #log { display: block; }
     event: 0,
     onEvent: function (e, info) {
       e = Number(e);
-      log('event ' + e + (info ? ' ' + String(info).substring(0, 120) : '') + '  pos=' + (stb(function () { return STB.GetPosTime(); }) || 0));
+      if (e === 7) letterbox();  /* decoder knows the video size now */
       if (!P.on) return;
-      if (e === 4 || e === 7) forceVideo('ev' + e);
       if ((e === 4 || e === 7) && P.resume) { var r = P.resume; P.resume = 0; stb(function () { STB.SetPosTime(Math.floor(r)); }); }
       else if (e === 1) stop(true);
       else if (e === 5) { stop(false); msg('This file could not be played.<br><small>The codec may not be supported by the box.</small>', render); }
@@ -451,7 +424,6 @@ body.playing #log { display: block; }
       else if (k === 66) seek(-60);
       else if (k === 70) seek(60);
       else if (k === 8 || k === 27 || k === 83) stop(false);
-      else if (k === 53) { forceVideo('key5'); osd(true); }
       else osd(true);
     } else if (mode === 'list' && v) {
       var n = v.items.length;
