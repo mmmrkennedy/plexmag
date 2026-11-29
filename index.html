@@ -39,7 +39,7 @@ body.playing #log { display: block; }
 <script>
 /* PlexMAG: lightweight Plex client portal for Infomir MAG set-top boxes. ES5 only. */
 (function () {
-  var VERSION = 'v7-debug';
+  var VERSION = 'v8-debug';
   var ROWS = 12;
   var PRODUCT = 'PlexMAG';
   var noop = function () {};
@@ -277,13 +277,17 @@ body.playing #log { display: block; }
     if (it.open) return it.open();
     if (it.run) return it.run();
     if (!it.play) return;
-    var off = (it.m.viewOffset || 0) / 1000;
+    var off = (it.m.viewOffset || 0) / 1000, items = [];
     if (off > 30) {
-      push({ title: it.label, sel: 0, items: [
-        { label: 'Resume from ' + fmt(off), run: function () { stack.pop(); play(it, off); } },
-        { label: 'Play from start', run: function () { stack.pop(); play(it, 0); } }
-      ] });
-    } else play(it, 0);
+      items.push({ label: 'Resume from ' + fmt(off), run: function () { stack.pop(); play(it, off, false); } });
+      items.push({ label: 'Resume from ' + fmt(off) + '  (converted 720p)', run: function () { stack.pop(); play(it, off, true); } });
+    }
+    items.push({ label: 'Play from start', run: function () { stack.pop(); play(it, 0, false); } });
+    items.push({ label: 'Play from start  (converted 720p)', run: function () { stack.pop(); play(it, 0, true); } });
+    var md = it.m.Media && it.m.Media[0];
+    var info = md ? [md.container, md.videoCodec, md.videoProfile, md.videoResolution, md.width + 'x' + md.height, md.bitrate ? md.bitrate + ' kbps' : '', md.audioCodec, md.audioChannels ? md.audioChannels + 'ch' : ''].join('  ') : '';
+    for (var i = 0; i < items.length; i++) items[i].info = 'File: ' + info;
+    push({ title: it.label, sel: 0, items: items });
   }
 
   /* ---------- Debug log (top-left during playback) ---------- */
@@ -313,7 +317,7 @@ body.playing #log { display: block; }
   var P = { on: false };
   var tlTimer = null, osdTimer = null;
 
-  function play(it, resume) {
+  function play(it, resume, convert) {
     var m = it.m;
     var part = m.Media && m.Media[0] && m.Media[0].Part && m.Media[0].Part[0];
     if (!part) return msg('No playable file found for this item.', render);
@@ -323,7 +327,22 @@ body.playing #log { display: block; }
     $('msg').style.display = 'none';
     $('ui').style.display = 'none';
     document.body.className = document.documentElement.className = 'playing';
-    STB.Play('ffmpeg ' + cfg.server + part.key + '?' + qs({ 'X-Plex-Token': cfg.stok }));
+    var url;
+    if (convert) {
+      P.session = cfg.cid + '-' + new Date().getTime();
+      url = cfg.server + '/video/:/transcode/universal/start.m3u8?' + qs({
+        path: '/library/metadata/' + m.ratingKey, mediaIndex: 0, partIndex: 0, protocol: 'hls',
+        fastSeek: 1, directPlay: 0, directStream: 0, videoQuality: 100, videoResolution: '1280x720',
+        maxVideoBitrate: 4000, audioBoost: 100, subtitles: 'none', offset: Math.floor(resume || 0),
+        session: P.session, 'X-Plex-Session-Identifier': P.session, 'X-Plex-Platform': 'Chrome',
+        'X-Plex-Token': cfg.stok });
+      P.resume = 0;   /* the conversion starts at the offset already */
+      P.base = Math.floor(resume || 0);
+    } else {
+      url = cfg.server + part.key + '?' + qs({ 'X-Plex-Token': cfg.stok });
+    }
+    log((convert ? 'convert ' : 'direct ') + url.split('?')[0]);
+    STB.Play('ffmpeg ' + url);
     layers('video');
     osd(true);
     clearInterval(tlTimer);
@@ -337,6 +356,7 @@ body.playing #log { display: block; }
   function stop(finished) {
     if (!P.on) return;
     timeline('stopped');
+    if (P.session) api('/video/:/transcode/universal/stop?session=' + P.session, noop);
     if (finished) api('/:/scrobble?identifier=com.plexapp.plugins.library&key=' + P.rk, noop);
     P.on = false;
     clearInterval(tlTimer);
@@ -353,13 +373,13 @@ body.playing #log { display: block; }
   function timeline(state) {
     if (!P.rk) return;
     var len = P.dur || stb(function () { return STB.GetMediaLen(); }) || 0;
-    var pos = stb(function () { return STB.GetPosTime(); }) || 0;
+    var pos = (stb(function () { return STB.GetPosTime(); }) || 0) + (P.base || 0);
     api('/:/timeline?' + qs({ ratingKey: P.rk, key: '/library/metadata/' + P.rk, state: state, time: Math.floor(pos * 1000), duration: Math.floor(len * 1000) }), noop);
   }
   function osd(show) {
     if (!P.on) return;
     var len = P.dur || stb(function () { return STB.GetMediaLen(); }) || 0;
-    var pos = stb(function () { return STB.GetPosTime(); }) || 0;
+    var pos = (stb(function () { return STB.GetPosTime(); }) || 0) + (P.base || 0);
     $('osdt').innerHTML = (P.paused ? '[Paused]  ' : '') + esc(P.note || P.title) + '<span style="float:right">' + fmt(pos) + ' / ' + fmt(len) + '</span>';
     $('fill').style.width = len ? Math.min(100, 100 * pos / len) + '%' : '0';
     if (show) $('osd').style.display = 'block';
