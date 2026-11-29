@@ -5,7 +5,8 @@
 <title>PlexMAG</title>
 <style>
 html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #111; color: #eee; font-family: sans-serif; }
-body.playing, html.playing { background: #010203; }
+body.playing, html.playing { background: transparent; }
+body.chroma, html.chroma { background: #010203; }
 body.playing #ui, body.playing #msg { display: none !important; }
 #ui { position: absolute; left: 60px; right: 60px; top: 40px; bottom: 40px; }
 #head { font-size: 30px; color: #e5a00d; height: 50px; }
@@ -36,6 +37,7 @@ body.playing #ui, body.playing #msg { display: none !important; }
 <script>
 /* PlexMAG: lightweight Plex client portal for Infomir MAG set-top boxes. ES5 only. */
 (function () {
+  var VERSION = 'v4';
   var ROWS = 12;
   var PRODUCT = 'PlexMAG';
   var noop = function () {};
@@ -79,6 +81,7 @@ body.playing #ui, body.playing #msg { display: none !important; }
   var MODES = ['top', 'chroma', 'alpha'];
   function layers(st) {  /* st: menu | video | osd */
     var m = cfg.vmode || 'top';
+    document.body.className = document.documentElement.className = st === 'menu' ? '' : (m === 'chroma' ? 'playing chroma' : 'playing');
     stb(function () { STB.SetMode(0); });
     stb(function () { STB.SetWinAlphaLevel(0, 255); });
     if (st === 'menu') { stb(function () { STB.SetTopWin(0); }); return; }
@@ -280,7 +283,7 @@ body.playing #ui, body.playing #msg { display: none !important; }
         })(dirs[i]);
       }
       items.push({ label: 'Sign out', open: function () { cfg.token = cfg.server = cfg.stok = null; save(); login(); } });
-      push({ title: 'Plex', items: items, sel: 0 });
+      push({ title: 'Plex ' + VERSION + '  (press 0 for debug info)', items: items, sel: 0 });
     });
   }
   function choose(it) {
@@ -375,6 +378,20 @@ body.playing #ui, body.playing #msg { display: none !important; }
     }
   };
 
+  /* ---------- Debug info (key 0) ---------- */
+  function debugInfo() {
+    var f = ['SetTopWin', 'GetTopWin', 'SetWinAlphaLevel', 'SetChromaKey', 'SetMode', 'SetPIG', 'SetVideoState', 'SetVideoControl'];
+    var out = [], i;
+    out.push('PlexMAG ' + VERSION + '  |  display mode: ' + (cfg.vmode || 'top'));
+    out.push('Page: ' + window.innerWidth + ' x ' + window.innerHeight + '  |  Screen: ' + screen.width + ' x ' + screen.height);
+    out.push('gSTB: ' + (window.gSTB ? 'yes' : 'NO (browser stub)'));
+    for (i = 0; i < f.length; i++) out.push(f[i] + ': ' + typeof STB[f[i]]);
+    out.push('GetTopWin(): ' + stb(function () { return STB.GetTopWin(); }));
+    out.push('stbPlayerManager: ' + typeof window.stbPlayerManager + '  |  stbWindowMgr: ' + typeof window.stbWindowMgr + '  |  stbSurface: ' + typeof window.stbSurface);
+    out.push('User agent: ' + navigator.userAgent);
+    msg('<div style="font-size:20px;text-align:left;margin:0 80px">' + esc(out.join('\n')).replace(/\n/g, '<br>') + '</div>', render);
+  }
+
   /* ---------- Remote keys ---------- */
   function volume(d) {
     stb(function () { STB.SetMute(0); STB.SetVolume(Math.max(0, Math.min(100, STB.GetVolume() + d))); });
@@ -407,6 +424,7 @@ body.playing #ui, body.playing #msg { display: none !important; }
       else if (k === 33 || k === 37) v.sel = Math.max(0, v.sel - ROWS);
       else if (k === 34 || k === 39) v.sel = Math.min(n - 1, v.sel + ROWS);
       else if (k === 13 && n) return choose(v.items[v.sel]);
+      else if (k === 48) return debugInfo();
       else if ((k === 8 || k === 27) && stack.length > 1) stack.pop();
       else return;
       render();
