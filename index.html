@@ -21,6 +21,8 @@ body.playing #ui, body.playing #msg { display: none !important; }
 #osd { display: none; position: absolute; left: 60px; right: 60px; bottom: 40px; background: rgba(0,0,0,0.75); padding: 16px 20px; border-radius: 6px; font-size: 22px; color: #eee; }
 #bar { height: 6px; background: #444; margin-top: 10px; }
 #fill { height: 6px; background: #e5a00d; width: 0; }
+#log { display: none; position: absolute; left: 20px; top: 20px; font-size: 16px; line-height: 20px; color: #0f0; background: rgba(0,0,0,0.6); padding: 6px 10px; }
+body.playing #log { display: block; }
 #vid { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: -1; background: #000; }
 </style>
 </head>
@@ -31,12 +33,13 @@ body.playing #ui, body.playing #msg { display: none !important; }
   <div id="info"></div>
 </div>
 <div id="msg"></div>
+<div id="log"></div>
 <div id="osd"><div id="osdt"></div><div id="bar"><div id="fill"></div></div></div>
 
 <script>
 /* PlexMAG: lightweight Plex client portal for Infomir MAG set-top boxes. ES5 only. */
 (function () {
-  var VERSION = 'v5';
+  var VERSION = 'v6-debug';
   var ROWS = 12;
   var PRODUCT = 'PlexMAG';
   var noop = function () {};
@@ -283,6 +286,15 @@ body.playing #ui, body.playing #msg { display: none !important; }
     } else play(it, 0);
   }
 
+  /* ---------- Debug log (top-left during playback) ---------- */
+  var logLines = [], logStart = 0;
+  function log(t) {
+    var sec = ((new Date().getTime() - logStart) / 1000).toFixed(1);
+    logLines.push(sec + 's  ' + t);
+    if (logLines.length > 12) logLines.shift();
+    $('log').innerHTML = esc(logLines.join('\n')).replace(/\n/g, '<br>');
+  }
+
   /* ---------- Playback ---------- */
   var P = { on: false };
   var tlTimer = null, osdTimer = null;
@@ -291,6 +303,7 @@ body.playing #ui, body.playing #msg { display: none !important; }
     var m = it.m;
     var part = m.Media && m.Media[0] && m.Media[0].Part && m.Media[0].Part[0];
     if (!part) return msg('No playable file found for this item.', render);
+    logLines = []; logStart = new Date().getTime(); log('play ' + part.key);
     P = { on: true, rk: m.ratingKey, title: it.label, dur: (m.duration || 0) / 1000, resume: resume, paused: false };
     mode = 'play';
     $('msg').style.display = 'none';
@@ -328,13 +341,12 @@ body.playing #ui, body.playing #msg { display: none !important; }
     var pos = stb(function () { return STB.GetPosTime(); }) || 0;
     $('osdt').innerHTML = (P.paused ? '[Paused]  ' : '') + esc(P.note || P.title) + '<span style="float:right">' + fmt(pos) + ' / ' + fmt(len) + '</span>';
     $('fill').style.width = len ? Math.min(100, 100 * pos / len) + '%' : '0';
-    if (show && $('osd').style.display !== 'block') { $('osd').style.display = 'block'; layers('osd'); }
+    if (show) $('osd').style.display = 'block';
     clearTimeout(osdTimer);
     osdTimer = setTimeout(function () {
       if (P.paused) return osd(false);
       $('osd').style.display = 'none';
       P.note = '';
-      layers('video');
     }, P.paused ? 1000 : 4000);
   }
   function seek(d) {
@@ -353,8 +365,9 @@ body.playing #ui, body.playing #msg { display: none !important; }
 
   window.stbEvent = {
     event: 0,
-    onEvent: function (e) {
+    onEvent: function (e, info) {
       e = Number(e);
+      log('event ' + e + (info ? ' ' + String(info).substring(0, 120) : '') + '  pos=' + (stb(function () { return STB.GetPosTime(); }) || 0));
       if (!P.on) return;
       if ((e === 4 || e === 7) && P.resume) { var r = P.resume; P.resume = 0; stb(function () { STB.SetPosTime(Math.floor(r)); }); }
       else if (e === 1) stop(true);
