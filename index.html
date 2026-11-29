@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>PlexMAG</title>
+<style>
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #111; color: #eee; font-family: sans-serif; }
+body.playing, html.playing { background: transparent; }
+body.playing #ui, body.playing #msg { display: none !important; }
+#ui { position: absolute; left: 60px; right: 60px; top: 40px; bottom: 40px; }
+#head { font-size: 30px; color: #e5a00d; height: 50px; }
+#count { float: right; color: #888; font-size: 22px; }
+#list { position: absolute; left: 0; right: 0; top: 60px; bottom: 100px; overflow: hidden; }
+.row { font-size: 24px; padding: 8px 14px; height: 29px; white-space: nowrap; overflow: hidden; border-radius: 4px; }
+.row span { float: right; color: #888; font-size: 20px; }
+.sel { background: #e5a00d; color: #000; }
+.sel span { color: #333; }
+#info { position: absolute; left: 14px; right: 14px; bottom: 0; font-size: 18px; line-height: 23px; color: #aaa; height: 69px; overflow: hidden; }
+#msg { display: none; position: absolute; left: 0; right: 0; top: 200px; text-align: center; font-size: 28px; line-height: 1.6; }
+#msg b { font-size: 64px; color: #e5a00d; letter-spacing: 8px; }
+#osd { display: none; position: absolute; left: 60px; right: 60px; bottom: 40px; background: rgba(0,0,0,0.75); padding: 16px 20px; border-radius: 6px; font-size: 22px; color: #eee; }
+#bar { height: 6px; background: #444; margin-top: 10px; }
+#fill { height: 6px; background: #e5a00d; width: 0; }
+#vid { position: absolute; left: 0; top: 0; width: 100%; height: 100%; z-index: -1; background: #000; }
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="head"><span id="count"></span><span id="title">PlexMAG</span></div>
+  <div id="list"></div>
+  <div id="info"></div>
+</div>
+<div id="msg"></div>
+<div id="osd"><div id="osdt"></div><div id="bar"><div id="fill"></div></div></div>
+
+<script>
+/* PlexMAG: lightweight Plex client portal for Infomir MAG set-top boxes. ES5 only. */
+(function () {
+  var ROWS = 12;
+  var PRODUCT = 'PlexMAG';
+  var noop = function () {};
+  var $ = function (id) { return document.getElementById(id); };
+
+  /* ---------- Player (MAG gSTB, or a <video> stub for testing in a PC browser) ---------- */
+  var STB = window.gSTB || null;
+  if (!STB) {
+    var vid = document.createElement('video');
+    vid.id = 'vid';
+    document.body.appendChild(vid);
+    var fire = function (n) { if (window.stbEvent) window.stbEvent.onEvent(n); };
+    vid.onplaying = function () { fire(4); };
+    vid.onended = function () { fire(1); };
+    vid.onerror = function () { fire(5); };
+    STB = {
+      InitPlayer: noop,
+      Play: function (s) { vid.src = s.replace(/^\S+ /, ''); vid.play(); },
+      Stop: function () { vid.pause(); vid.removeAttribute('src'); vid.load(); },
+      Pause: function () { vid.pause(); },
+      Continue: function () { vid.play(); },
+      GetPosTime: function () { return Math.floor(vid.currentTime || 0); },
+      SetPosTime: function (t) { vid.currentTime = t; },
+      GetMediaLen: function () { return Math.floor(vid.duration || 0); },
+      GetVolume: function () { return Math.round(vid.volume * 100); },
+      SetVolume: function (v) { vid.volume = v / 100; },
+      GetMute: function () { return vid.muted ? 1 : 0; },
+      SetMute: function (m) { vid.muted = !!m; }
+    };
+  }
+  function stb(fn) { try { return fn(); } catch (e) { return null; } }
+  stb(function () { STB.InitPlayer(); });
+  stb(function () { STB.SetTopWin(0); });
+  stb(function () { STB.SetPIG(1, -1, -1, -1); });
+
+  /* ---------- Storage (localStorage, mirrored to MAG user data if available) ---------- */
+  var cfg = {};
+  (function load() {
+    var raw = stb(function () { return localStorage.getItem('plexmag'); });
+    if (!raw && STB.LoadUserData) raw = stb(function () { return STB.LoadUserData('plexmag.json'); });
+    try { cfg = JSON.parse(raw) || {}; } catch (e) { cfg = {}; }
+  })();
+  function save() {
+    var raw = JSON.stringify(cfg);
+    stb(function () { localStorage.setItem('plexmag', raw); });
+    if (STB.SaveUserData) stb(function () { STB.SaveUserData('plexmag.json', raw); });
+  }
+  if (!cfg.cid) { cfg.cid = 'plexmag-' + new Date().getTime() + '-' + Math.floor(Math.random() * 1e9); save(); }
+
+  /* ---------- HTTP ---------- */
+  function qs(o) {
+    var p = { 'X-Plex-Product': PRODUCT, 'X-Plex-Client-Identifier': cfg.cid, 'X-Plex-Device': 'MAG', 'X-Plex-Platform': 'MAG' };
+    var k, out = [];
+    for (k in o) if (o.hasOwnProperty(k)) p[k] = o[k];
+    for (k in p) if (p.hasOwnProperty(k)) out.push(encodeURIComponent(k) + '=' + encodeURIComponent(p[k]));
+    return out.join('&');
+  }
+  function req(method, url, body, cb, ms) {
+    var x = new XMLHttpRequest(), done = false;
+    var finish = function (err, data) { if (done) return; done = true; clearTimeout(t); cb(err, data); };
+    var t = setTimeout(function () { try { x.abort(); } catch (e) {} finish('timeout'); }, ms || 15000);
+    x.open(method, url, true);
+    x.setRequestHeader('Accept', 'application/json');
+    if (body) x.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+    x.onreadystatechange = function () {
+      if (x.readyState !== 4) return;
+      if (x.status >= 200 && x.status < 300) {
+        var d = null;
+        try { d = JSON.parse(x.responseText); } catch (e) {}
+        finish(null, d);
+      } else finish(x.status || 'network error');
+    };
+    x.send(body || null);
+  }
+  function api(path, cb, ms) {
+    req('GET', cfg.server + path + (path.indexOf('?') < 0 ? '?' : '&') + qs({ 'X-Plex-Token': cfg.stok }), null, cb, ms);
+  }
+
+  /* ---------- Helpers ---------- */
+  function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+  function pad(n) { return n < 10 ? '0' + n : '' + n; }
+  function fmt(s) {
+    s = Math.max(0, Math.floor(s || 0));
+    var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    return (h ? h + ':' + pad(m) : m) + ':' + pad(s % 60);
+  }
+
+  /* ---------- Screens ---------- */
+  var stack = [];
+  var mode = 'msg';          /* msg | list | play */
+  var msgAction = null;
+
+  function msg(html, onOk) {
+    mode = 'msg';
+    msgAction = onOk || null;
+    $('ui').style.display = 'none';
+    $('msg').style.display = 'block';
+    $('msg').innerHTML = html + (onOk ? '<br><br><small>Press OK to continue</small>' : '');
+  }
+  function top() { return stack[stack.length - 1]; }
+  function push(view) { stack.push(view); mode = 'list'; render(); }
+  function render() {
+    var v = top();
+    $('msg').style.display = 'none';
+    $('ui').style.display = 'block';
+    $('title').innerHTML = esc(v.title);
+    $('count').innerHTML = v.items.length ? (v.sel + 1) + ' / ' + v.items.length : '';
+    var start = Math.max(0, Math.min(v.sel - Math.floor(ROWS / 2), v.items.length - ROWS));
+    var end = Math.min(v.items.length, start + ROWS), h = '', i, it;
+    for (i = start; i < end; i++) {
+      it = v.items[i];
+      h += '<div class="row' + (i === v.sel ? ' sel' : '') + '"><span>' + esc(it.right || '') + '</span>' + esc(it.label) + '</div>';
+    }
+    $('list').innerHTML = h || '<div class="row">Nothing here</div>';
+    /* Fit the row count to the screen, then redraw once if it changed */
+    var first = $('list').firstChild, fit;
+    if (first && first.offsetHeight) {
+      fit = Math.max(3, Math.floor($('list').clientHeight / first.offsetHeight));
+      if (fit !== ROWS) { ROWS = fit; return render(); }
+    }
+    it = v.items[v.sel];
+    $('info').innerHTML = it && it.info ? esc(it.info) : '';
+  }
+
+  /* ---------- Sign in (plex.tv/link PIN) ---------- */
+  var pollTimer = null;
+  function login() {
+    clearTimeout(pollTimer);
+    msg('Contacting plex.tv...');
+    req('POST', 'https://plex.tv/api/v2/pins?' + qs({}), 'strong=false', function (err, pin) {
+      if (err || !pin) return msg('Could not reach plex.tv (' + esc(err) + ')', login);
+      var expires = new Date().getTime() + (pin.expiresIn || 900) * 1000;
+      msg('On your phone or PC, go to<br><span style="color:#e5a00d">plex.tv/link</span><br>and enter this code:<br><b>' + esc(pin.code) + '</b>');
+      (function poll() {
+        if (new Date().getTime() > expires) return login();
+        req('GET', 'https://plex.tv/api/v2/pins/' + pin.id + '?' + qs({ code: pin.code }), null, function (e, d) {
+          if (d && d.authToken) { cfg.token = d.authToken; save(); return discover(); }
+          pollTimer = setTimeout(poll, 2000);
+        });
+      })();
+    });
+  }
+
+  /* ---------- Find the server and a working connection ---------- */
+  function discover() {
+    msg('Finding your Plex server...');
+    req('GET', 'https://plex.tv/api/v2/resources?' + qs({ includeHttps: 1, includeRelay: 1, 'X-Plex-Token': cfg.token }), null, function (err, list) {
+      if (err === 401) { cfg.token = null; save(); return login(); }
+      if (err || !list) return msg('Could not get server list (' + esc(err) + ')', discover);
+      var i, r, best = null;
+      for (i = 0; i < list.length; i++) {
+        r = list[i];
+        if ((r.provides || '').indexOf('server') < 0) continue;
+        if (!best || (r.owned && !best.owned)) best = r;
+      }
+      if (!best) return msg('No Plex server found on this account.', discover);
+      var rank = function (c) { return c.local ? 0 : (c.relay ? 2 : 1); };
+      var conns = (best.connections || []).slice().sort(function (a, b) { return rank(a) - rank(b); });
+      tryConn(conns, 0, best.accessToken || cfg.token, best.name);
+    });
+  }
+  function tryConn(conns, i, tok, name) {
+    if (i >= conns.length) return msg('Found ' + esc(name) + ' but could not connect to it.<br>Check Remote Access in Plex settings.', discover);
+    msg('Connecting to ' + esc(name) + '...<br><small>' + esc(conns[i].uri) + '</small>');
+    req('GET', conns[i].uri + '/identity?' + qs({ 'X-Plex-Token': tok }), null, function (err) {
+      if (err) return tryConn(conns, i + 1, tok, name);
+      cfg.server = conns[i].uri; cfg.stok = tok; save();
+      home();
+    }, 5000);
+  }
+
+  /* ---------- Browsing ---------- */
+  function toItem(m, showParent) {
+    var it = { m: m, label: m.title, info: '' };
+    var bits = [];
+    if (m.year) bits.push(m.year);
+    if (m.duration) bits.push(fmt(m.duration / 1000));
+    it.info = bits.join('  |  ') + (m.summary ? '  |  ' + m.summary.substring(0, 260) : '');
+    if (m.type === 'episode') {
+      it.label = (showParent ? m.grandparentTitle + '  ' : '') + 'S' + m.parentIndex + 'E' + m.index + '  ' + m.title;
+      it.play = true;
+    } else if (m.type === 'movie') {
+      if (m.year) it.label += ' (' + m.year + ')';
+      it.play = true;
+    } else if (m.type === 'show' || m.type === 'season') {
+      it.open = function () { loadList('/library/metadata/' + m.ratingKey + '/children', m.title); };
+      if (m.leafCount) it.right = (m.leafCount - (m.viewedLeafCount || 0)) + ' unwatched';
+    }
+    if (it.play) {
+      if (m.viewOffset && m.duration) it.right = Math.round(100 * m.viewOffset / m.duration) + '%';
+      else if (m.viewCount) it.right = 'watched';
+    }
+    return it;
+  }
+  function loadList(path, title, keepSel) {
+    msg('Loading...');
+    api(path, function (err, d) {
+      if (err || !d) return msg('Could not load (' + esc(err) + ')', function () { if (stack.length) render(); else home(); });
+      var md = (d.MediaContainer && d.MediaContainer.Metadata) || [];
+      var items = [], i, deck = path.indexOf('onDeck') >= 0;
+      for (i = 0; i < md.length; i++) items.push(toItem(md[i], deck));
+      var v = { title: title, items: items, sel: 0, path: path };
+      if (keepSel) { v.sel = Math.min(keepSel.sel, Math.max(0, items.length - 1)); stack[stack.length - 1] = v; mode = 'list'; render(); }
+      else push(v);
+    });
+  }
+  function home() {
+    stack = [];
+    msg('Loading libraries...');
+    api('/library/sections', function (err, d) {
+      if (err === 401) return discover();
+      if (err || !d) return msg('Could not reach server (' + esc(err) + ')', discover);
+      var dirs = (d.MediaContainer && d.MediaContainer.Directory) || [];
+      var items = [{ label: 'Continue Watching', open: function () { loadList('/library/onDeck', 'Continue Watching'); } }];
+      var i;
+      for (i = 0; i < dirs.length; i++) {
+        if (dirs[i].type !== 'movie' && dirs[i].type !== 'show') continue;
+        (function (s) {
+          items.push({ label: s.title, open: function () { loadList('/library/sections/' + s.key + '/all', s.title); } });
+        })(dirs[i]);
+      }
+      items.push({ label: 'Sign out', open: function () { cfg.token = cfg.server = cfg.stok = null; save(); login(); } });
+      push({ title: 'Plex', items: items, sel: 0 });
+    });
+  }
+  function choose(it) {
+    if (it.open) return it.open();
+    if (it.run) return it.run();
+    if (!it.play) return;
+    var off = (it.m.viewOffset || 0) / 1000;
+    if (off > 30) {
+      push({ title: it.label, sel: 0, items: [
+        { label: 'Resume from ' + fmt(off), run: function () { stack.pop(); play(it, off); } },
+        { label: 'Play from start', run: function () { stack.pop(); play(it, 0); } }
+      ] });
+    } else play(it, 0);
+  }
+
+  /* ---------- Playback ---------- */
+  var P = { on: false };
+  var tlTimer = null, osdTimer = null;
+
+  function play(it, resume) {
+    var m = it.m;
+    var part = m.Media && m.Media[0] && m.Media[0].Part && m.Media[0].Part[0];
+    if (!part) return msg('No playable file found for this item.', render);
+    P = { on: true, rk: m.ratingKey, title: it.label, dur: (m.duration || 0) / 1000, resume: resume, paused: false };
+    mode = 'play';
+    $('msg').style.display = 'none';
+    $('ui').style.display = 'none';
+    document.body.className = document.documentElement.className = 'playing';
+    STB.Play('ffmpeg ' + cfg.server + part.key + '?' + qs({ 'X-Plex-Token': cfg.stok }));
+    osd(true);
+    clearInterval(tlTimer);
+    tlTimer = setInterval(function () { timeline(P.paused ? 'paused' : 'playing'); }, 10000);
+  }
+  function stop(finished) {
+    if (!P.on) return;
+    timeline('stopped');
+    if (finished) api('/:/scrobble?identifier=com.plexapp.plugins.library&key=' + P.rk, noop);
+    P.on = false;
+    clearInterval(tlTimer);
+    stb(function () { STB.Stop(); });
+    $('osd').style.display = 'none';
+    document.body.className = document.documentElement.className = '';
+    var v = top();
+    if (v && v.path) setTimeout(function () { loadList(v.path, v.title, v); }, 800);  /* refresh progress */
+    else render();
+  }
+  function timeline(state) {
+    if (!P.rk) return;
+    var len = P.dur || stb(function () { return STB.GetMediaLen(); }) || 0;
+    var pos = stb(function () { return STB.GetPosTime(); }) || 0;
+    api('/:/timeline?' + qs({ ratingKey: P.rk, key: '/library/metadata/' + P.rk, state: state, time: Math.floor(pos * 1000), duration: Math.floor(len * 1000) }), noop);
+  }
+  function osd(show) {
+    if (!P.on) return;
+    var len = P.dur || stb(function () { return STB.GetMediaLen(); }) || 0;
+    var pos = stb(function () { return STB.GetPosTime(); }) || 0;
+    $('osdt').innerHTML = (P.paused ? '[Paused]  ' : '') + esc(P.title) + '<span style="float:right">' + fmt(pos) + ' / ' + fmt(len) + '</span>';
+    $('fill').style.width = len ? Math.min(100, 100 * pos / len) + '%' : '0';
+    if (show) $('osd').style.display = 'block';
+    clearTimeout(osdTimer);
+    osdTimer = setTimeout(function () {
+      if (P.paused) return osd(false);
+      $('osd').style.display = 'none';
+    }, P.paused ? 1000 : 4000);
+  }
+  function seek(d) {
+    var len = P.dur || stb(function () { return STB.GetMediaLen(); }) || 0;
+    var t = (stb(function () { return STB.GetPosTime(); }) || 0) + d;
+    t = Math.max(0, len ? Math.min(t, len - 5) : t);
+    stb(function () { STB.SetPosTime(Math.floor(t)); });
+    osd(true);
+  }
+  function togglePause() {
+    P.paused = !P.paused;
+    stb(function () { if (P.paused) STB.Pause(); else STB.Continue(); });
+    timeline(P.paused ? 'paused' : 'playing');
+    osd(true);
+  }
+
+  window.stbEvent = {
+    event: 0,
+    onEvent: function (e) {
+      e = Number(e);
+      if (!P.on) return;
+      if ((e === 4 || e === 7) && P.resume) { var r = P.resume; P.resume = 0; stb(function () { STB.SetPosTime(Math.floor(r)); }); }
+      else if (e === 1) stop(true);
+      else if (e === 5) { stop(false); msg('This file could not be played.<br><small>The codec may not be supported by the box.</small>', render); }
+    }
+  };
+
+  /* ---------- Remote keys ---------- */
+  function volume(d) {
+    stb(function () { STB.SetMute(0); STB.SetVolume(Math.max(0, Math.min(100, STB.GetVolume() + d))); });
+  }
+  document.addEventListener('keydown', function (e) {
+    var k = e.keyCode, v = top();
+    if (k === 107) { volume(5); return e.preventDefault(); }
+    if (k === 109) { volume(-5); return e.preventDefault(); }
+    if (k === 192) { stb(function () { STB.SetMute(STB.GetMute() ? 0 : 1); }); return e.preventDefault(); }
+
+    if (mode === 'msg') {
+      if (k === 13 && msgAction) { var a = msgAction; msgAction = null; a(); }
+    } else if (mode === 'play') {
+      if (k === 13 || k === 82 || k === 32) togglePause();
+      else if (k === 37) seek(-10);
+      else if (k === 39) seek(30);
+      else if (k === 66) seek(-60);
+      else if (k === 70) seek(60);
+      else if (k === 8 || k === 27 || k === 83) stop(false);
+      else osd(true);
+    } else if (mode === 'list' && v) {
+      var n = v.items.length;
+      if (k === 38) v.sel = Math.max(0, v.sel - 1);
+      else if (k === 40) v.sel = Math.min(n - 1, v.sel + 1);
+      else if (k === 33 || k === 37) v.sel = Math.max(0, v.sel - ROWS);
+      else if (k === 34 || k === 39) v.sel = Math.min(n - 1, v.sel + ROWS);
+      else if (k === 13 && n) return choose(v.items[v.sel]);
+      else if ((k === 8 || k === 27) && stack.length > 1) stack.pop();
+      else return;
+      render();
+    }
+    e.preventDefault();
+  });
+
+  /* ---------- Start ---------- */
+  if (!cfg.token) login();
+  else if (cfg.server) {
+    msg('Connecting...');
+    api('/identity', function (err) { if (err) discover(); else home(); }, 6000);
+  } else discover();
+})();
+</script>
+</body>
+</html>
